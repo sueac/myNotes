@@ -501,6 +501,25 @@
 .reminder-row.due .reminder-time {
   color: #f5c46f;
 }
+.reminder-repeat-picker {
+  display: flex;
+  gap: 8px;
+}
+.reminder-repeat-picker .reminder-input {
+  flex: 1;
+  min-width: 0;
+}
+.reminder-repeat-picker .reminder-every {
+  flex: 0 0 72px;
+}
+.reminder-repeat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #8fb4ff;
+}
 
 /* Medium screens: the reminders panel moves to its own full-width row. */
 @media (max-width: 1100px) {

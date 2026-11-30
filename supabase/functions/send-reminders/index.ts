@@ -45,5 +45,8 @@ Deno.serve(async (req) => {
     }
   }
 
-  return Response.json({ due: due?.length ?? 0, sent })
+  const { data: advanced, error: advErr } = await db.rpc('advance_repeating_reminders')
+  if (advErr) console.error('Advancing repeating reminders failed', advErr)
+
+  return Response.json({ due: due?.length ?? 0, sent, advanced })
 })

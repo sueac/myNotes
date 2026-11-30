@@ -62,3 +62,84 @@ update public.reminders set notified_at = now() where notified_at is null and re
 create index if not exists reminders_pending_idx
   on public.reminders (remind_at)
   where notified_at is null;
+
+-- Repeating reminders: "every <repeat_every> <repeat>", e.g. every 3 days. Safe to run more than once.
+alter table public.reminders
+  add column if not exists repeat text not null default 'none',
+  add column if not exists repeat_every integer not null default 1
+    check (repeat_every between 1 and 999),
+  add column if not exists time_zone text not null default 'UTC',
+  -- The occurrence that last went off and hasn't been dismissed. Keeps a missed repeating reminder in "Due"
+  -- after remind_at has moved on to the next occurrence.
+  add column if not exists fired_at timestamptz;
+
+-- An earlier version stored 'daily' / 'weekly' / 'monthly'. Rename those to units, then allow the full set.
+alter table public.reminders drop constraint if exists reminders_repeat_check;
+update public.reminders set repeat = case repeat
+  when 'daily' then 'day'
+  when 'weekly' then 'week'
+  when 'monthly' then 'month'
+  else repeat
+end
+where repeat in ('daily', 'weekly', 'monthly');
+alter table public.reminders add constraint reminders_repeat_check
+  check (repeat in ('none', 'minute', 'hour', 'day', 'week', 'month', 'year'));
+
+-- Moves every repeating reminder that was just sent to its next future occurrence, and records the
+-- occurrence that just went off in fired_at until the user dismisses it.
+create or replace function public.advance_repeating_reminders()
+returns integer
+language plpgsql
+as $$
+declare
+  r record;
+  step interval;
+  next_at timestamptz;
+  next_local timestamp;
+  moved integer := 0;
+begin
+  for r in
+    select id, remind_at, repeat, repeat_every, time_zone
+    from public.reminders
+    where repeat <> 'none' and notified_at is not null
+    for update
+  loop
+    step := r.repeat_every * case r.repeat
+      when 'minute' then interval '1 minute'
+      when 'hour'   then interval '1 hour'
+      when 'day'    then interval '1 day'
+      when 'week'   then interval '1 week'
+      when 'month'  then interval '1 month'
+      when 'year'   then interval '1 year'
+    end;
+
+    if r.repeat in ('minute', 'hour') then
+      -- Minutes and hours are real elapsed time, so "every 2 hours" stays 2 hours apart across DST.
+      -- Jump straight to the first step after now instead of looping, since a long outage could
+      -- otherwise mean tens of thousands of one-minute steps.
+      next_at := r.remind_at + step * (
+        floor(extract(epoch from now() - r.remind_at) / extract(epoch from step))::integer + 1
+      );
+    else
+      -- Days and longer step in the user's local wall-clock time, so "9:00 daily" stays 9:00 across DST.
+      next_local := r.remind_at at time zone r.time_zone;
+      loop
+        next_local := next_local + step;
+        exit when (next_local at time zone r.time_zone) > now();  -- skip occurrences missed while down
+      end loop;
+      next_at := next_local at time zone r.time_zone;
+    end if;
+
+    update public.reminders
+    set remind_at = next_at,
+        notified_at = null,
+        fired_at = r.remind_at
+    where id = r.id;
+    moved := moved + 1;
+  end loop;
+  return moved;
+end;
+$$;
+
+-- Supabase exposes public functions over its RPC endpoint, so only allow the service role to call this one.
+revoke execute on function public.advance_repeating_reminders() from public, anon, authenticated;
